@@ -4,6 +4,7 @@ from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from gpt4all import GPT4All
+from contextlib import asynccontextmanager
 import os
 import uvicorn
 import logging
@@ -20,10 +21,60 @@ logging.basicConfig(
 )
 logger = logging.getLogger("api")
 
+# ─── Estado Global do Modelo ────────────────────────────────────────────────
+# O modelo será armazenado em um dicionário de estado para ser acessível globalmente
+state = {}
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Gerencia o ciclo de vida da aplicação: carrega o modelo na inicialização
+    e libera recursos no encerramento.
+    """
+    os.makedirs(settings.MODEL_PATH, exist_ok=True)
+    logger.info(f"⏳ Carregando modelo {settings.MODEL_NAME} em {settings.MODEL_PATH}...")
+    logger.info(f"🚀 Dispositivo configurado: {settings.DEVICE}")
+    
+    try:
+        # Carrega o modelo apenas uma vez aqui
+        state["model"] = GPT4All(
+            settings.MODEL_NAME, 
+            model_path=settings.MODEL_PATH, 
+            allow_download=True, 
+            device=settings.DEVICE,
+            n_ctx=settings.CONTEXT_SIZE
+        )
+        logger.info("✅ Modelo carregado com sucesso!")
+    except Exception as e:
+        logger.critical(f"❌ Erro crítico ao carregar o modelo: {e}")
+        # Tenta fallback para CPU se a GPU configurar mas falhar
+        if settings.DEVICE == "gpu":
+            logger.warning("⚠️ Falha na GPU. Tentando fallback para CPU...")
+            try:
+                state["model"] = GPT4All(
+                    settings.MODEL_NAME, 
+                    model_path=settings.MODEL_PATH, 
+                    allow_download=True, 
+                    device="cpu",
+                    n_ctx=settings.CONTEXT_SIZE
+                )
+                logger.info("✅ Modelo carregado em CPU (Fallback).")
+            except Exception as cpu_e:
+                logger.critical(f"❌ Falha total ao carregar o modelo: {cpu_e}")
+                raise cpu_e
+        else:
+            raise e
+    
+    yield
+    # Limpeza ao desligar (opcional)
+    state.clear()
+    logger.info("🛑 Servidor desligado e recursos liberados.")
+
 # ─── Inicialização da APP ───────────────────────────────────────────────────
 app = FastAPI(
     title=settings.APP_NAME, 
-    description=f"API para interação com o modelo {settings.MODEL_NAME}"
+    description=f"API para interação com o modelo {settings.MODEL_NAME}",
+    lifespan=lifespan
 )
 
 # ─── Middlewares ────────────────────────────────────────────────────────────
@@ -42,17 +93,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ─── Inicialização do Modelo ────────────────────────────────────────────────
-os.makedirs(settings.MODEL_PATH, exist_ok=True)
-logger.info(f"⏳ Carregando modelo {settings.MODEL_NAME} em {settings.MODEL_PATH}...")
-
-try:
-    model = GPT4All(settings.MODEL_NAME, model_path=settings.MODEL_PATH, allow_download=True)
-    logger.info("✅ Modelo carregado com sucesso!")
-except Exception as e:
-    logger.critical(f"❌ Erro crítico ao carregar o modelo: {e}")
-    raise e
-
 # ─── Modelos de Dados ───────────────────────────────────────────────────────
 class ChatRequest(BaseModel):
     prompt: str
@@ -64,15 +104,19 @@ async def chat(request: ChatRequest):
     """
     Rota para enviar um prompt ao modelo e receber a resposta gerada via streaming.
     """
+    model = state.get("model")
+    if not model:
+        raise HTTPException(status_code=503, detail="Modelo não inicializado corretamente")
+
     try:
         file_content = None
         if request.file:
             try:
                 file_content = decode_base64(request.file)
-                logger.info("Arquivo recebido e decodificado via base64.")
+                logger.info("Arquivo recebido e decodificado.")
             except Exception as e:
                 logger.warning(f"Erro ao decodificar arquivo: {e}")
-                raise HTTPException(status_code=400, detail=f"Erro ao decodificar arquivo base64: {str(e)}")
+                raise HTTPException(status_code=400, detail=f"Erro ao decodificar arquivo: {str(e)}")
 
         def response_generator():
             with model.chat_session():
@@ -93,14 +137,18 @@ async def chat(request: ChatRequest):
             
     except Exception as e:
         logger.error(f"Erro ao gerar resposta: {e}")
-        raise HTTPException(status_code=500, detail=f"Erro interno ao processar chat")
+        raise HTTPException(status_code=500, detail="Erro interno ao processar chat")
 
 @app.get("/health")
 async def health():
     """
     Verifica se a API e o modelo estão operacionais.
     """
-    return {"status": "ok", "model": settings.MODEL_NAME}
+    return {
+        "status": "ok" if "model" in state else "error", 
+        "model": settings.MODEL_NAME,
+        "device_config": settings.DEVICE
+    }
 
 if __name__ == "__main__":
     # Configuração de execução do servidor
@@ -111,3 +159,4 @@ if __name__ == "__main__":
         port=settings.PORT, 
         reload=settings.DEBUG
     )
+

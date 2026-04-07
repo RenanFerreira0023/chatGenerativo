@@ -49,12 +49,24 @@ O FastAPI gera automaticamente uma documentação interativa.
 
 ---
 
+## 💻 Uso de CPU e GPU
+A API foi configurada para ser flexível em relação ao hardware utilizado para rodar os modelos. Todo o controle de hardware é feito modificando variáveis no arquivo principal `config.py`:
+
+*   **GPU (Placa de Vídeo)**: Com a configuração `USE_GPU = True`, o sistema carregará o processamento diretamente na placa de vídeo. Isso garante uma performance e geração de tokens significativamente mais rápida.
+    *   **⚠️ Requisitos para Aceleração via GPU (NVIDIA)**:
+        *   **Drivers**: Certifique-se de que o driver da sua placa de vídeo NVIDIA está atualizado.
+        *   **CUDA Toolkit**: É estritamente necessário instalar o [NVIDIA CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) (preferencialmente versão 11.8 ou 12.x) no seu Windows. Se o driver CUDA não estiver acessível nas variáveis de ambiente (`PATH`), as bibliotecas gerarão erro ao tentar acelerar o modelo.
+        *   **Troubleshooting de Erros**: Se você enxergar um erro no terminal dizendo `LoadLibraryExW failed with error 0x7e`, significa que faltam as bibliotecas do CUDA na sua máquina. Se observar erros parecidos com `ErrorOutOfDeviceMemory`, significa que sua placa não tem VRAM suficiente (são recomendados pelo menos 6~8GB para Llama 8B completo). Em ambos os casos, a biblioteca fará um *fallback* e rodará o modelo na sua CPU de qualquer jeito, garantindo que não pare de funcionar.
+*   **CPU (Processador)**: Com a configuração `USE_GPU = False`, o sistema rodará usando exclusivamente o processador e a memória RAM principal. É um processamento que será naturalmente mais lento, mas serve como a via mais segura em ambientes onde as bibliotecas de sistema da GPU (CUDA) não estão configuradas ou instaladas.
+
+---
+
 ## 🧠 Ciclo de Vida do Modelo
-Diferente do Streamlit (que pode recarregar a cada clique), a API carrega o modelo **uma única vez** assim que o servidor inicia. Isso economiza memória e torna as respostas subsequentes muito mais rápidas, pois o modelo já está "aquecido" na memória RAM.
+Diferente do Streamlit (que pode recarregar a cada clique), a API carrega o modelo **uma única vez** assim que o servidor inicia. Isso economiza memória e torna as respostas subsequentes muito mais rápidas, pois o modelo já está "aquecido" na memória RAM (ou VRAM, caso esteja na GPU).
 
 ---
 
 ## 📝 Notas de Implementação
-*   O modelo está configurado para usar o dispositivo `kompute` (aceleração por GPU), caso disponível.
+*   O modelo define dinamicamente onde rodar via variável `DEVICE` com base no boolean `USE_GPU`.
 *   O sistema utiliza `chat_session()` do GPT4All para manter a coerência durante a geração da resposta.
 *   Erros inesperados durante a geração são capturados e retornados como `Status 500` com a descrição do erro para facilitar o debug.
